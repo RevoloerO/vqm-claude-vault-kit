@@ -1,6 +1,6 @@
 # vqm-claude-vault-kit
 
-**Version 0.1** · An Obsidian second brain that an AI agent maintains, with a lint script that checks its work.
+**Version 0.2** · An Obsidian second brain that an AI agent maintains, with a lint script that checks its work.
 
 You drop sources into an inbox and ask questions. A Claude agent, following the skill in this repo, compiles them into linked notes, keeps the indexes and the change log, and answers from the notes. A stdlib-only Python script checks the vault so the agent's claims are verified by code, not by eye.
 
@@ -26,10 +26,15 @@ template/                    starter vault: CLAUDE.md, index.md, log.md, raw/, _
 3. Install `skill/SKILL.md` as a Claude skill.
 4. Run a check: `python scripts/vault_lint.py lint "/path/to/vault" --config vault.config.json`
 
-## Known issues (v0.1)
-- Image embeds are reported as broken links: the link index covers `.md` files only.
-- Text inside code blocks (for example Dataview or template code) can be read as links.
-- Moving a note does not update the links that point to it; the move rule needs a backlink step.
+## Adaptive checks
+- **Extra frontmatter fields:** the three core fields are required. Any other field passes if Obsidian uses it (`tags`, `aliases`, `cssclasses`...), a Dataview or DataviewJS query reads it, or at least `min_shared` notes carry it. Only one-off fields nothing reads are listed, under `unqueried_fields`. Override with `allow_fields` and `deny_fields`.
+- **Folder index:** only folders holding `index_min_notes` or more notes need an `index.md`, so asset folders are skipped.
+- **Statuses:** `evergreen` marks hubs and structural pages, which are never reported as stale.
+
+## Known limits
+- Field use is detected from Dataview and DataviewJS code only. A field another plugin reads passes only through `min_shared` or `allow_fields`.
+- A junk field stamped on many notes by an import passes the shared-field test; list it in `deny_fields`.
+- The `min_shared` and `index_min_notes` defaults are not tuned on other vaults.
 
 ## License
 MIT

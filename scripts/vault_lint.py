@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""vault_lint.py - checks for an LLM-maintained Obsidian vault (vqm-claude-vault-kit v0.1).
+"""vault_lint.py - checks for an LLM-maintained Obsidian vault (vqm-claude-vault-kit v0.2).
 Read-only except `backup`, which writes one zip. Stdlib only; Windows, macOS, Linux.
 
   python vault_lint.py lint     VAULT [--config vault.config.json] [--today YYYY-MM-DD] [--stale-days N] [--json]
@@ -17,18 +17,23 @@ DEFAULTS = {
     "raw_dir": "raw", "review_dir": "_review",
     "skip_dirs": [".obsidian", ".trash", ".git"],
     "fields": ["description", "status", "updated"],
-    "statuses": ["active", "done", "idea", "reference"],
+    "statuses": ["active", "done", "idea", "reference", "evergreen"],
     "stale_days": 60,
     "code_ext": [".py", ".js", ".jsx", ".ts", ".tsx", ".cs", ".exe", ".dll"],
     "code_names": ["package.json", "node_modules", ".git"],
     "outside_vault": [],
+    "allow_fields": [], "deny_fields": [],
+    "min_shared": 2, "index_min_notes": 3,
 }
+BUILTIN_FIELDS = {"tags", "tag", "aliases", "alias", "cssclasses", "cssclass", "publish", "permalink"}
 SPECIAL = {"index.md", "log.md", "claude.md"}
 SKIP_DIRS, STATUSES, FIELDS, CODE_EXT, CODE_NAMES, CFG = set(), set(), (), set(), set(), dict(DEFAULTS)
+ALLOW_FIELDS, DENY_FIELDS, MIN_SHARED, INDEX_MIN_NOTES = set(), set(), 2, 3
 
 
 def load_config(path):
     global SKIP_DIRS, STATUSES, FIELDS, CODE_EXT, CODE_NAMES, CFG
+    global ALLOW_FIELDS, DENY_FIELDS, MIN_SHARED, INDEX_MIN_NOTES
     cfg = dict(DEFAULTS)
     candidates = [Path(path)] if path else [Path.cwd() / "vault.config.json",
                                              Path(__file__).resolve().parent / "vault.config.json"]
@@ -43,11 +48,39 @@ def load_config(path):
     SKIP_DIRS = set(cfg["skip_dirs"]) | {cfg["raw_dir"], cfg["review_dir"]}
     STATUSES = set(cfg["statuses"]); FIELDS = tuple(cfg["fields"])
     CODE_EXT = {e.lower() for e in cfg["code_ext"]}; CODE_NAMES = set(cfg["code_names"])
+    ALLOW_FIELDS = set(cfg["allow_fields"]); DENY_FIELDS = set(cfg["deny_fields"])
+    MIN_SHARED = int(cfg["min_shared"]); INDEX_MIN_NOTES = int(cfg["index_min_notes"])
     return cfg
 
 
 WIKILINK = re.compile(r"!?\[\[([^\]|#^]+)(?:[#^][^\]|]*)?(?:\|[^\]]*)?\]\]")
 MDLINK = re.compile(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)")
+Q = r"[ \t]*(?:>[ \t]?)*"  # optional indent and blockquote/callout "> " prefix
+FENCE = re.compile(r"^" + Q + r"(```|~~~).*?^" + Q + r"\1[^\n]*$", re.S | re.M)
+INLINE_CODE = re.compile(r"`[^`\n]*`")
+QUERY_FENCE = re.compile(r"^" + Q + r"(```|~~~)\s*(dataviewjs|dataview)\b(.*?)^" + Q + r"\1", re.S | re.M)
+INLINE_QUERY = re.compile(r"`\$?=([^`\n]*)`")
+TOKEN = re.compile(r"[A-Za-z_][\w-]*|\"[^\"\n]+\"|'[^'\n]+'")
+
+
+def strip_code(text):
+    """Remove fenced and inline code so code (Dataview, templates) isn't read as links."""
+    return INLINE_CODE.sub("", FENCE.sub("", text))
+
+
+def query_tokens(notes, scripts):
+    """Words that Dataview/DataviewJS code in the vault uses (DQL is case-insensitive)."""
+    toks = set()
+    chunks = [(m.group(2), m.group(3)) for t in notes.values() for m in QUERY_FENCE.finditer(t)]
+    chunks += [("dataview", m.group(1)) for t in notes.values() for m in INLINE_QUERY.finditer(t)]
+    chunks += [("dataviewjs", t) for t in scripts]
+    for lang, code in chunks:
+        for tok in TOKEN.findall(code):
+            tok = tok.strip("\"'")
+            toks.add(tok)
+            if lang == "dataview":
+                toks.add(tok.lower())
+    return toks
 
 
 def walk(vault):
@@ -98,6 +131,7 @@ def copied_looking(desc, body):
 def lint(vault, today, stale_days):
     notes, folders_with_index, all_dirs = {}, set(), set()
     code_hits, by_name = [], defaultdict(list)
+    attachments, scripts = defaultdict(list), []
     for p, rel in walk(vault):
         if p.is_dir():
             all_dirs.add(rel)
@@ -106,6 +140,11 @@ def lint(vault, today, stale_days):
             continue
         if p.name in CODE_NAMES or p.suffix.lower() in CODE_EXT:
             code_hits.append(str(rel))
+        if p.suffix.lower() == ".js":
+            scripts.append(p.read_text(encoding="utf-8", errors="replace"))
+        if p.suffix.lower() != ".md":
+            attachments[rel.as_posix().lower()].append(rel)
+            attachments[rel.name.lower()].append(rel)
         if p.suffix.lower() == ".md":
             notes[rel] = p.read_text(encoding="utf-8", errors="replace")
             if p.name.lower() == "index.md":
@@ -120,6 +159,9 @@ def lint(vault, today, stale_days):
 
     def resolve(target, src):
         t = target.strip().replace("\\", "/")
+        for c in (t.lower(), (src.parent / t).as_posix().lower()):
+            if c in attachments:
+                return attachments[c]
         t = t[:-3] if t.lower().endswith(".md") else t
         cands = [t.lower(), (src.parent / t).as_posix().lower()]
         for c in cands:
@@ -129,8 +171,21 @@ def lint(vault, today, stale_days):
 
     broken, inbound = [], defaultdict(set)
     fm_missing, field_missing, bad_values, copied, stale = [], [], [], [], []
+    unused_fields = []
+    field_count = defaultdict(int)
+    for text in notes.values():
+        for k in frontmatter(text)[0] or {}:
+            field_count[k] += 1
+    queried = query_tokens(notes, scripts)
+
+    def field_ok(k):
+        if k in DENY_FIELDS:
+            return False
+        return (k in FIELDS or k.lower() in BUILTIN_FIELDS or k in ALLOW_FIELDS
+                or k in queried or field_count[k] >= MIN_SHARED)
     for rel, text in notes.items():
-        for m in list(WIKILINK.finditer(text)) + list(MDLINK.finditer(text)):
+        linktext = strip_code(text)
+        for m in list(WIKILINK.finditer(linktext)) + list(MDLINK.finditer(linktext)):
             hits = resolve(m.group(1), rel)
             if not hits:
                 broken.append(f"{rel} -> {m.group(1)}")
@@ -146,9 +201,10 @@ def lint(vault, today, stale_days):
         miss = [f for f in FIELDS if not fm.get(f)]
         if miss:
             field_missing.append(f"{rel}: missing {', '.join(miss)}")
-        extra = [k for k in fm if k not in FIELDS]
+        extra = [k for k in fm if not field_ok(k)]
         if extra:
-            bad_values.append(f"{rel}: extra fields {', '.join(extra)}")
+            why = "denied" if any(k in DENY_FIELDS for k in extra) else "on this note only"
+            unused_fields.append(f"{rel}: {', '.join(extra)} ({why}, not queried)")
         st = fm.get("status")
         if st and st not in STATUSES:
             bad_values.append(f"{rel}: status '{st}'")
@@ -167,7 +223,11 @@ def lint(vault, today, stale_days):
 
     orphans = [str(r) for r in notes
                if r.name.lower() not in SPECIAL and not inbound.get(r)]
-    content_dirs = {d for d in all_dirs if len(d.parts) >= 1}
+    notes_in = defaultdict(int)
+    for r in notes:
+        if r.name.lower() not in SPECIAL:
+            notes_in[r.parent] += 1
+    content_dirs = {d for d in all_dirs if notes_in[d] >= INDEX_MIN_NOTES}
     no_index = [str(d) for d in sorted(content_dirs) if d not in folders_with_index]
     dupes = [f"{n}: {', '.join(v)}" for n, v in sorted(by_name.items()) if len(v) > 1]
 
@@ -177,7 +237,7 @@ def lint(vault, today, stale_days):
                     "content_notes": sum(1 for r in notes if r.name.lower() not in SPECIAL)},
         "broken_links": broken, "orphans": orphans,
         "missing_frontmatter": fm_missing, "missing_fields": field_missing,
-        "bad_values": bad_values, "copied_descriptions": copied,
+        "bad_values": bad_values, "unqueried_fields": unused_fields, "copied_descriptions": copied,
         "stale_active": stale, "duplicate_names": dupes,
         "folders_without_index": no_index,
         "code_in_vault": code_hits,

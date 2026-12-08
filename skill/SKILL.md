@@ -18,11 +18,11 @@ The user supplies sources and questions; you write and maintain the notes. Paths
 ```
 ---
 description: one-line summary written after reading the note
-status: active | done | idea | reference
+status: active | done | idea | reference | evergreen
 updated: YYYY-MM-DD
 ---
 ```
-`description` is a real summary, never a copied first line, heading, breadcrumb or callout. Most notes are `reference`; `active` only for current work.
+`description` is a real summary, never a copied first line, heading, breadcrumb or callout. Most notes are `reference`; `active` only for current work (lint flags it after N days without an update); `evergreen` for hubs and other structural pages that are never stale.
 One topic per note, lowercase file name, unique across the vault, one folder.
 
 ## Operations
@@ -38,7 +38,7 @@ A request covers that operation only. Report other problems in one line each; do
 **Lint**: run `python vault_lint.py lint "<VAULT>"`. Report each finding with a recommended fix, mark the ones only the user can decide, fix only what they approve, log it.
 
 ## Script
-`scripts/vault_lint.py` (lint, snapshot, diff, backup). If it is missing, write a one-off read-only script in a temp folder, never in the vault, that checks: broken links, orphans, missing or copied descriptions, missing or extra frontmatter fields, bad status or date, `active` not updated in N days, duplicate file names, folders without `index.md`, code in the vault.
+`scripts/vault_lint.py` (lint, snapshot, diff, backup). If it is missing, write a one-off read-only script in a temp folder, never in the vault, that checks: broken links, orphans, missing or copied descriptions, missing frontmatter fields, extra fields nothing uses, bad status or date, `active` not updated in N days, duplicate file names, folders without `index.md`, code in the vault.
 
 ## Rules
 - Diagnose before fixing: find the problem and its source first; fix only after that.
@@ -46,6 +46,7 @@ A request covers that operation only. Report other problems in one line each; do
 - Bulk change (more than 10 files): first `vault_lint.py backup` to the config's `backups` folder, then `snapshot` before and after and `diff`; only intended files may differ.
 - Decisions are immutable: a changed decision is a new note linking the old one; old note gets `status: done`, body untouched.
 - Never delete a vault file; move doubtful ones to `_review/` with a manifest line. Only exception: an ingested raw item, as above.
+- Moving or renaming a note: first find every note that links to it (its name inside `[[...]]` or `](...)`), then rewrite those links to the new path in the same change. A note moved into `_review/` (lint skips it) leaves plain text, not a link. Lint before and after: the move may add no broken link. Never move files outside Obsidian or by script without this step.
 - Scan, report, wait for the user's word before the next step. Bring one blocking choice with a recommendation.
 - Never write your phrasing into the user's notes as their position; ask their thesis first.
 
