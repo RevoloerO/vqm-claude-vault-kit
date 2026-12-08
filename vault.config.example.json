@@ -1,0 +1,14 @@
+{
+  "vault": "/path/to/your/Obsidian/Vault",
+  "backups": "/path/to/your/Obsidian/_backups",
+  "raw_dir": "raw",
+  "review_dir": "_review",
+  "skip_dirs": [".obsidian", ".trash", ".git"],
+  "folders": ["identity", "life", "learning", "building", "archive"],
+  "fields": ["description", "status", "updated"],
+  "statuses": ["active", "done", "idea", "reference"],
+  "stale_days": 60,
+  "code_ext": [".py", ".js", ".jsx", ".ts", ".tsx", ".cs", ".exe", ".dll"],
+  "code_names": ["package.json", "node_modules", ".git"],
+  "outside_vault": ["your code projects folder"]
+}
